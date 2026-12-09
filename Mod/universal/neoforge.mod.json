@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "modId": "bedwars-optimizer",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "displayName": "BedWarsOptimizer Client Mod",
   "description": "Improves server-client performance when joining the BedWars server. Optimizes client-side processing to reduce lag spikes and smooth gameplay during peak server load.",
   "authors": ["TheRealRexo"],

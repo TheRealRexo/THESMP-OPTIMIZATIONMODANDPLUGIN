@@ -76,17 +76,26 @@ public class BWOptimizerData {
 
     /**
      * Client registration packet.
+     *
+     * {@code versionHash} is a per-version hash (SHA-256 of
+     * "bedwars-optimizer::<version>", lowercase hex — see
+     * {@link ModIdentity#computeHash(String)}). The plugin checks it against
+     * {@link ModIdentity#EXPECTED_MOD_HASH} and disconnects clients whose
+     * hash does not match.
      */
     public static class ClientRegisterPacket implements Serializable {
         public final String clientId;
         public final double cpuCapability;
         public final int maxThreads;
+        public final String versionHash;
         public final long timestamp;
 
-        public ClientRegisterPacket(String clientId, double cpuCapability, int maxThreads) {
+        public ClientRegisterPacket(String clientId, double cpuCapability,
+                                    int maxThreads, String versionHash) {
             this.clientId = clientId;
             this.cpuCapability = cpuCapability;
             this.maxThreads = maxThreads;
+            this.versionHash = versionHash;
             this.timestamp = System.currentTimeMillis();
         }
     }

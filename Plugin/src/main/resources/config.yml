@@ -1,4 +1,4 @@
-# BedWarsOptimizer v1.1.0 Configuration
+# BedWarsOptimizer v1.1.1 Configuration
 # CPU profiler + dynamic client-side load offload + health display.
 # Java clients with the mod receive offloaded work and render health
 # as a number + hearts over players (Hypixel BedWars style).

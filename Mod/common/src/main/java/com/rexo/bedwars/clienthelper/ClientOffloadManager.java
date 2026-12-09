@@ -21,6 +21,13 @@ import java.util.concurrent.atomic.AtomicLong;
 public class ClientOffloadManager {
     private static final ClientOffloadManager instance = new ClientOffloadManager();
 
+    /**
+     * Plugin channel the registration handshake is sent on.
+     *
+     * The payload (see {@link #getRegistrationPayload()}) is key=value pairs
+     * containing a per-version hash — the server plugin validates the hash
+     * to detect the exact mod version and refuses entry if it is wrong.
+     */
     public static final String REGISTRATION_CHANNEL = "bedwars:register";
     public static final String HEALTH_DISPLAY_CHANNEL = "bedwars:health_display";
 
@@ -33,6 +40,12 @@ public class ClientOffloadManager {
     private volatile boolean enabled;
     private volatile int taskIdCounter;
     private volatile boolean registeredWithServer = false;
+    /**
+     * Serialized registration payload (key=value, includes the version hash).
+     * Set by {@link #registerWithServer()}; the loader helper sends these
+     * bytes over {@link #REGISTRATION_CHANNEL} to the server.
+     */
+    private volatile String registrationPayload;
     private final HealthDisplayManager healthManager = HealthDisplayManager.getInstance();
     private final AtomicInteger taskCount = new AtomicInteger(0);
     private final AtomicLong lastTaskTime = new AtomicLong(0);
@@ -46,7 +59,13 @@ public class ClientOffloadManager {
 
     /**
      * Register this client with the server.
-     * Sends a handshake packet so the server knows the mod is installed.
+     * Sends a handshake packet so the server knows the mod is installed,
+     * including a per-version hash so the server can verify the exact
+     * mod version (v1.1.1 bug fix: version detection by hash, not trust).
+     *
+     * The serialized payload is available via {@link #getRegistrationPayload()}
+     * — the loader helper should send it over {@link #REGISTRATION_CHANNEL}
+     * using its own plugin channel API (Fabric/Forge/NeoForge/Quilt).
      */
     public void registerWithServer() {
         if (registeredWithServer) return;
@@ -55,8 +74,47 @@ public class ClientOffloadManager {
         double cpuCapability = estimateCpuCapability();
         int maxThreads = Runtime.getRuntime().availableProcessors();
 
+        BWOptimizerData.ClientRegisterPacket packet = new BWOptimizerData.ClientRegisterPacket(
+                UUID.randomUUID().toString(), cpuCapability, maxThreads, ModIdentity.MOD_HASH);
+        registrationPayload = serializeRegistration(packet);
+
         System.out.println("[BWOpt] Registering with server — cpu: " + cpuCapability
-                + ", threads: " + maxThreads);
+                + ", threads: " + maxThreads
+                + ", mod: " + ModIdentity.MOD_VERSION
+                + ", hash: " + ModIdentity.abbreviate(ModIdentity.MOD_HASH));
+    }
+
+    /**
+     * Get the serialized registration payload to send over the plugin channel
+     * {@link #REGISTRATION_CHANNEL} as UTF-8 bytes.
+     *
+     * @return the key=value payload string, or null if not registered yet
+     */
+    public String getRegistrationPayload() {
+        return registrationPayload;
+    }
+
+    /**
+     * Call when the player disconnects from the server so the next join
+     * re-sends the registration handshake with a fresh client id.
+     */
+    public void resetRegistration() {
+        registeredWithServer = false;
+        registrationPayload = null;
+    }
+
+    /**
+     * Serialize a registration packet into the plugin-channel payload:
+     * {@code type=register&v=2&client=<uuid>&cpu=<0.00>&threads=<n>&hash=<sha256-hex>}
+     */
+    private String serializeRegistration(BWOptimizerData.ClientRegisterPacket packet) {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("type=register&v=2");
+        sb.append("&client=").append(packet.clientId);
+        sb.append("&cpu=").append(String.format(java.util.Locale.ROOT, "%.2f", packet.cpuCapability));
+        sb.append("&threads=").append(packet.maxThreads);
+        sb.append("&hash=").append(packet.versionHash != null ? packet.versionHash : "missing");
+        return sb.toString();
     }
 
     /**

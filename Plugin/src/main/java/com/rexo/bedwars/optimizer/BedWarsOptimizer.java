@@ -5,6 +5,8 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.concurrent.atomic.AtomicLong;
 
+import com.rexo.bedwars.clienthelper.ClientOffloadManager;
+
 /**
  * BedWarsOptimizer — CPU profiler + dynamic client-side load offload + health display.
  *
@@ -12,7 +14,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *   - Receive offloaded work based on CPU capability
  *   - Render health as a number + hearts over players (Hypixel BedWars style)
  *     Health calculation is done by the client of the player whose health is displayed
- *   - MUST have mod v1.1.0 or higher, otherwise kicked after grace period
+ *   - MUST have mod v1.1.1 or higher, otherwise kicked after grace period
+ *   - Version detection (v1.1.1): client sends a per-version hash; mismatched
+ *     hash = wrong mod version = kicked immediately
  * Bedrock clients: handled server-side (no mod required, no kicking)
  *   - Geyser/Floodgate processing may be offloaded to capable Java clients
  *
@@ -49,13 +53,21 @@ public class BedWarsOptimizer extends JavaPlugin {
         modEnforcer.enable();
         healthDisplayManager.enable();
 
+        // Register outgoing plugin channels so we can send packets to clients
+        try {
+            getServer().getMessenger().registerOutgoingPluginChannel(this, ModEnforcer.REGISTER_CHANNEL);
+            getServer().getMessenger().registerOutgoingPluginChannel(this, ClientOffloadManager.HEALTH_DISPLAY_CHANNEL);
+        } catch (Exception e) {
+            getLogger().warning("Could not register outgoing plugin channels: " + e.getMessage());
+        }
+
         // Register event listeners (mod registration, not enforcement)
         getServer().getPluginManager().registerEvents(modEnforcer, this);
 
-        getLogger().info("BedWarsOptimizer v1.1.0 enabled — profiling: " + config.getProfileMode()
+        getLogger().info("BedWarsOptimizer v1.1.1 enabled — profiling: " + config.getProfileMode()
                 + " | offload: " + config.isOffloadEnabled()
                 + " | health-display: " + config.isHealthDisplayEnabled()
-                + " | kick-no-mod: true");
+                + " | kick-no-mod: true (version hash enforced)");
 
         // Register command
         getCommand("bwopt").setExecutor(new OptimizerCommand(this));

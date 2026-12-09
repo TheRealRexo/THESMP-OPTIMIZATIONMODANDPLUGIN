@@ -1,5 +1,5 @@
 name: BedWarsOptimizer
-version: 1.1.0
+version: 1.1.1
 main: com.rexo.bedwars.optimizer.BedWarsOptimizer
 api-version: 1.21
 authors: [Rexo]

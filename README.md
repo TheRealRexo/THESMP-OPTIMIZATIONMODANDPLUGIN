@@ -47,7 +47,7 @@ Instead of the server rendering bossbars or holograms for every player, **each c
 - **Massive server tick savings** — No more per-player bossbar updates on the main thread
 
 ### 3. Mod Enforcement (Java Players Only)
-- **Java players MUST have the mod v1.1.0+** to join — automatic kick after grace period
+- **Java players MUST have the mod v1.1.1+** to join — automatic kick after grace period
 - **Bedrock players (Geyser/Floodgate) are fully supported** — no mod required, handled server-side
 - **Geyser/Floodgate offload** — Under heavy load, Bedrock processing work can be offloaded to capable Java clients
 
@@ -67,6 +67,7 @@ Instead of the server rendering bossbars or holograms for every player, **each c
 2. **ClientOffloadManager** receives offload tasks, executes them on a background thread pool (cores/2 threads)
 3. **HealthDisplayManager** caches HealthDisplayPackets and renders number + hearts in the render loop
 4. **Ping equalization** was removed in v1.1.0 (unreliable) — replaced by health display
+- **Version detection** was fixed in v1.1.1: client now sends a per-version hash; mismatched hash = wrong mod version = kicked immediately
 
 ---
 
@@ -76,7 +77,7 @@ Instead of the server rendering bossbars or holograms for every player, **each c
 |-------------|---------|
 | Minecraft | 1.20.4+ (tested on 1.20.4, 1.21.x) |
 | Java | 21+ |
-| Server Plugin | **BedWarsOptimizer v1.1.0+** (companion plugin, required) |
+| Server Plugin | **BedWarsOptimizer v1.1.1+** (companion plugin, required) |
 | Mod Loader | Fabric, Forge, NeoForge, Quilt |
 
 ---

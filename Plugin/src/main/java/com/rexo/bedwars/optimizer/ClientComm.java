@@ -176,9 +176,10 @@ public class ClientComm {
 
     /**
      * Register a Java client that connected with the mod.
+     * The hash is validated in ModEnforcer; if invalid the client is kicked.
      */
-    public void registerClient(UUID playerId, double cpuCapability) {
-        plugin.getModEnforcer().registerClient(playerId, cpuCapability);
+    public void registerClient(UUID playerId, double cpuCapability, String versionHash) {
+        plugin.getModEnforcer().registerClient(playerId, cpuCapability, versionHash);
     }
 
     /**

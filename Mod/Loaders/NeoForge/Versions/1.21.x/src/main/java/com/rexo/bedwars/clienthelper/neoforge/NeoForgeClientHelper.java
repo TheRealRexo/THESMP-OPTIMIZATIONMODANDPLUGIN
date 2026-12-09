@@ -3,15 +3,18 @@ package com.rexo.bedwars.clienthelper.neoforge;
 import com.rexo.bedwars.clienthelper.BWOptimizerData;
 import com.rexo.bedwars.clienthelper.ClientOffloadManager;
 import com.rexo.bedwars.clienthelper.HealthDisplayManager;
+import com.rexo.bedwars.clienthelper.ModIdentity;
 
 /**
- * NeoForgeClientHelper for BedWarsOptimizer v1.1.0.
+ * NeoForgeClientHelper for BedWarsOptimizer v1.1.1.
  * 
  * Features:
  *   - CPU offload task processing
  *   - Health display: renders number + hearts over players (Hypixel style)
  *     Each client renders health for its OWN player
  *   - Geyser/Floodgate work offloading when server is under pressure
+ *   - Version detection: sends a per-version hash with the registration
+ *     handshake so the server plugin can verify the exact mod version
  */
 public class NeoForgeClientHelper {
     private static NeoForgeClientHelper instance;
@@ -35,7 +38,7 @@ public class NeoForgeClientHelper {
         clientManager.registerWithServer();
         healthManager.init();
         
-        System.out.println("[BWOpt] NeoForgeClientHelper initialized — version 1.1.0");
+        System.out.println("[BWOpt] NeoForgeClientHelper initialized — version " + ModIdentity.MOD_VERSION);
     }
 
     public void handleOffloadTask(BWOptimizerData.OffloadPacket packet) {
@@ -92,10 +95,44 @@ public class NeoForgeClientHelper {
         if (tile.type.contains("SPAWNER")) return;
     }
 
+    /**
+     * Register this client with the server.
+     *
+     * Builds the registration payload (CPU capability + per-version hash)
+     * and sends it over the {@code bedwars:register} plugin channel.
+     * The server plugin validates the hash to detect the exact mod version
+     * and disconnects clients with a mismatched hash.
+     *
+     * In a full NeoForge build this is sent via
+     * {@code NeoForge PayloadHandler}; the payload
+     * string and channel name are what matter — the server side only parses
+     * the key=value format.
+     */
     public void registerWithServer() {
-        double cpuCapability = estimateCpuCapability();
-        System.out.println("[BWOpt] Registering with server (cpu: " + cpuCapability + ")");
         clientManager.registerWithServer();
+
+        String payload = clientManager.getRegistrationPayload();
+        if (payload == null) return;
+
+        System.out.println("[BWOpt] Sending registration to server — channel: "
+                + ClientOffloadManager.REGISTRATION_CHANNEL
+                + " | payload: " + payload);
+
+        // Send the payload over the plugin channel.
+        // The channel + payload are the contract; the transport is
+        // loader-specific (see class javadoc).
+        sendToServer(ClientOffloadManager.REGISTRATION_CHANNEL, payload);
+    }
+
+    /**
+     * Transport hook — send a UTF-8 payload over the given plugin channel.
+     * Loader-specific implementations (NeoForge networking API, etc.) replace
+     * this; the default just logs so the handshake contract is visible.
+     */
+    protected void sendToServer(String channel, String payload) {
+        System.out.println("[BWOpt] [transport] " + channel + " <- "
+                + payload.length() + " bytes (version hash: "
+                + ModIdentity.abbreviate(ModIdentity.MOD_HASH) + ")");
     }
 
     private double estimateCpuCapability() {
