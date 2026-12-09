@@ -53,12 +53,15 @@ public class BedWarsOptimizer extends JavaPlugin {
         modEnforcer.enable();
         healthDisplayManager.enable();
 
-        // Register outgoing plugin channels so we can send packets to clients
+        // Register plugin channels: outgoing so we can send packets to clients,
+        // incoming so the server receives the client's registration handshake
+        // (ModEnforcer is a PluginMessageListener).
         try {
             getServer().getMessenger().registerOutgoingPluginChannel(this, ModEnforcer.REGISTER_CHANNEL);
             getServer().getMessenger().registerOutgoingPluginChannel(this, ClientOffloadManager.HEALTH_DISPLAY_CHANNEL);
+            getServer().getMessenger().registerIncomingPluginChannel(this, ModEnforcer.REGISTER_CHANNEL, modEnforcer);
         } catch (Exception e) {
-            getLogger().warning("Could not register outgoing plugin channels: " + e.getMessage());
+            getLogger().warning("Could not register plugin channels: " + e.getMessage());
         }
 
         // Register event listeners (mod registration, not enforcement)

@@ -5,9 +5,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerPluginMessageEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRegisterChannelEvent;
+import org.bukkit.plugin.messaging.PluginMessageListener;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.nio.charset.StandardCharsets;
@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   - Server TPS / load
  *   - Number of capable clients
  */
-public class ModEnforcer implements Listener {
+public class ModEnforcer implements Listener, PluginMessageListener {
 
     /** Plugin channel the client mod sends its registration handshake on. */
     public static final String REGISTER_CHANNEL = "bedwars:register";
@@ -81,30 +81,23 @@ public class ModEnforcer implements Listener {
     // ─── Handshake (client mod → server) ────────────────────────────────────────
 
     /**
-     * A Java client is asking to open a plugin channel.
-     * Approve our registration channel so we receive its handshake.
-     */
-    @EventHandler
-    public void onPlayerRegisterChannel(PlayerRegisterChannelEvent event) {
-        if (REGISTER_CHANNEL.equalsIgnoreCase(event.getChannel())) {
-            event.setWillRegister(true);
-        }
-    }
-
-    /**
      * Receive a plugin message from a client.
      * Handles the registration handshake:
      * {@code type=register&v=2&client=<uuid>&cpu=<0.00>&threads=<n>&hash=<sha256-hex>}
      *
      * The hash is the per-version hash the client mod computed; it is
      * validated before the client is registered.
+     *
+     * Note: Bukkit/Paper delivers plugin channel messages through the
+     * {@link PluginMessageListener} interface (there is no
+     * PlayerPluginMessageEvent), so this method is invoked after the
+     * channel is registered as incoming in {@code BedWarsOptimizer.onEnable}.
      */
-    @EventHandler
-    public void onPlayerPluginMessage(PlayerPluginMessageEvent event) {
-        if (!REGISTER_CHANNEL.equalsIgnoreCase(event.getChannel())) return;
-        Player player = event.getPlayer();
+    @Override
+    public void onPluginMessageReceived(String channel, Player player, byte[] message) {
+        if (!REGISTER_CHANNEL.equalsIgnoreCase(channel)) return;
 
-        String payload = new String(event.getMessage(), StandardCharsets.UTF_8);
+        String payload = new String(message, StandardCharsets.UTF_8);
         Map<String, String> params = parseKeyValues(payload);
         if (!"register".equals(params.get("type"))) return;
 
