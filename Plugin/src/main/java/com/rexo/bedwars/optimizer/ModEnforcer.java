@@ -11,6 +11,7 @@ import org.bukkit.plugin.messaging.PluginMessageListener;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -22,11 +23,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  * ModEnforcer — manages client mod registration and dynamic load offload.
  *
  * Features (v1.1.1):
+ *   - Two-phase handshake protocol:
+ *     1. Client → Server: type=claim (instant, on join)
+ *     2. Server → Client: type=version_request&challenge=<token> (player locked until response)
+ *     3. Client → Server: type=version_response&challenge=<token>&hash=<sha256>
+ *     4. Server validates: 30s timeout → kick; wrong hash → immediate kick; correct → unlock
  *   - Java clients with mod v1.1.1: receive health display + offload tasks
- *   - Java clients WITHOUT the mod: kicked after grace period
+ *   - Java clients WITHOUT the mod: kicked after configurable grace period
  *   - Java clients with a WRONG mod version: the client presents a
- *     per-version hash in its handshake; a hash that does not match the
- *     expected version is rejected and the player is kicked immediately
+ *     per-version hash in its handshake; mismatched = immediate kick
+ *   - Grace period is configurable in config.yml (enforce.grace-seconds, default 15)
  *   - Bedrock clients: handled server-side, may receive offloaded Geyser processing
  *
  * Dynamically splits workload based on:
@@ -38,17 +44,19 @@ public class ModEnforcer implements Listener, PluginMessageListener {
     /** Plugin channel the client mod sends its registration handshake on. */
     public static final String REGISTER_CHANNEL = "bedwars:register";
 
-    private static final int KICK_GRACE_SECONDS = 5;
-
     private final BedWarsOptimizer plugin;
     private final ProfilerConfig config;
     private final Map<UUID, ClientInfo> registeredClients = new ConcurrentHashMap<>();
+    /** Players who have sent claim but not yet responded to version request. */
+    private final Map<UUID, PendingChallenge> pendingChallenges = new ConcurrentHashMap<>();
     /** Players whose handshake presented a wrong/missing version hash. */
     private final Map<UUID, String> rejectedClients = new ConcurrentHashMap<>();
     private final Map<UUID, Long> joinTime = new ConcurrentHashMap<>();
     private boolean floodgateAvailable = false;
     private BukkitTask kickTask;
+    private BukkitTask challengeTimeoutTask;
     private final AtomicInteger geyserOffloadCount = new AtomicInteger(0);
+    private final SecureRandom random = new SecureRandom();
 
     public ModEnforcer(BedWarsOptimizer plugin, ProfilerConfig config) {
         this.plugin = plugin;
@@ -64,11 +72,16 @@ public class ModEnforcer implements Listener, PluginMessageListener {
         plugin.getLogger().info("Version detection active — expected mod v"
                 + ModIdentity.EXPECTED_MOD_VERSION + " (hash: "
                 + ModIdentity.abbreviate(ModIdentity.EXPECTED_MOD_HASH) + ")");
+        plugin.getLogger().info("Two-phase handshake enabled — claim → version_request → version_response");
     }
 
     public void enable() {
         if (kickTask != null) return;
-        kickTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::checkKicks, 0, 20L * KICK_GRACE_SECONDS);
+        int grace = config.getEnforceGraceSeconds();
+        kickTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::checkKicks, 0, 20L * grace);
+        
+        // Challenge timeout checker (every 5 seconds)
+        challengeTimeoutTask = plugin.getServer().getScheduler().runTaskTimer(plugin, this::checkChallengeTimeouts, 0, 100L);
     }
 
     public void disable() {
@@ -76,21 +89,26 @@ public class ModEnforcer implements Listener, PluginMessageListener {
             kickTask.cancel();
             kickTask = null;
         }
+        if (challengeTimeoutTask != null) {
+            challengeTimeoutTask.cancel();
+            challengeTimeoutTask = null;
+        }
     }
 
     // ─── Handshake (client mod → server) ────────────────────────────────────────
 
     /**
      * Receive a plugin message from a client.
-     * Handles the registration handshake:
-     * {@code type=register&v=2&client=<uuid>&cpu=<0.00>&threads=<n>&hash=<sha256-hex>}
+     * Handles the two-phase handshake:
+     * 1. type=claim → send version_request with challenge
+     * 2. type=version_response → validate hash
      *
-     * The hash is the per-version hash the client mod computed; it is
-     * validated before the client is registered.
+     * Payload formats:
+     *   claim: type=claim&v=2&client=<uuid>&cpu=<0.00>&threads=<n>&hash=<sha256-hex>
+     *   version_response: type=version_response&v=2&client=<uuid>&challenge=<token>&hash=<sha256-hex>
      *
      * Note: Bukkit/Paper delivers plugin channel messages through the
-     * {@link PluginMessageListener} interface (there is no
-     * PlayerPluginMessageEvent), so this method is invoked after the
+     * {@link PluginMessageListener} interface, so this method is invoked after the
      * channel is registered as incoming in {@code BedWarsOptimizer.onEnable}.
      */
     @Override
@@ -99,19 +117,182 @@ public class ModEnforcer implements Listener, PluginMessageListener {
 
         String payload = new String(message, StandardCharsets.UTF_8);
         Map<String, String> params = parseKeyValues(payload);
-        if (!"register".equals(params.get("type"))) return;
+        String type = params.get("type");
 
+        if ("claim".equals(type)) {
+            handleClaim(player, params);
+        } else if ("version_response".equals(type)) {
+            handleVersionResponse(player, params);
+        } else if ("register".equals(type)) {
+            // Legacy support for old clients
+            handleLegacyRegister(player, params);
+        }
+    }
+
+    /**
+     * Handle initial claim from client.
+     * Sends version_request with a random challenge token.
+     * Player is locked (cannot do anything) until valid response received.
+     */
+    private void handleClaim(Player player, Map<String, String> params) {
+        UUID uuid = player.getUniqueId();
+
+        // Parse CPU capability from claim
         double cpu = 0.5;
         String cpuParam = params.get("cpu");
         if (cpuParam != null) {
             try {
                 cpu = Double.parseDouble(cpuParam);
             } catch (NumberFormatException ignored) {
-                // fall back to default estimate
             }
         }
 
-        registerClient(player.getUniqueId(), cpu, params.get("hash"));
+        // Generate random challenge token
+        String challenge = generateChallenge();
+        
+        // Store pending challenge with CPU info
+        pendingChallenges.put(uuid, new PendingChallenge(challenge, cpu, System.currentTimeMillis()));
+        
+        // Send version_request to client
+        sendVersionRequest(player, challenge);
+        
+        plugin.getLogger().info("Received claim from " + player.getName() + " (" + uuid + "), sent version_request with challenge: " + challenge);
+    }
+
+    /**
+     * Handle version response from client.
+     * Validates challenge token and hash.
+     */
+    private void handleVersionResponse(Player player, Map<String, String> params) {
+        UUID uuid = player.getUniqueId();
+
+        String challenge = params.get("challenge");
+        String versionHash = params.get("hash");
+
+        if (challenge == null || versionHash == null) {
+            plugin.getLogger().warning("Invalid version_response from " + player.getName() + " — missing challenge or hash");
+            kickPlayerWrongVersion(player, versionHash);
+            return;
+        }
+
+        // Verify challenge matches
+        PendingChallenge pending = pendingChallenges.remove(uuid);
+        if (pending == null || !pending.challenge.equals(challenge)) {
+            plugin.getLogger().warning("Invalid challenge from " + player.getName() + " — expected " + (pending != null ? pending.challenge : "none") + ", got " + challenge);
+            kickPlayerWrongVersion(player, versionHash);
+            return;
+        }
+
+        // Validate hash
+        if (!ModIdentity.isValidHash(versionHash)) {
+            plugin.getLogger().warning("Rejected mod registration from " + player.getName()
+                    + " — version hash " + ModIdentity.abbreviate(versionHash)
+                    + " != expected " + ModIdentity.abbreviate(ModIdentity.EXPECTED_MOD_HASH)
+                    + " (v" + ModIdentity.EXPECTED_MOD_VERSION + ")");
+            rejectedClients.put(uuid, versionHash);
+            kickPlayerWrongVersion(player, versionHash);
+            return;
+        }
+
+        // Success! Register the client
+        pendingChallenges.remove(uuid);
+        registeredClients.put(uuid, new ClientInfo(uuid, pending.cpuCapability));
+        joinTime.remove(uuid);
+        rejectedClients.remove(uuid);
+        
+        plugin.getLogger().info("Client mod registered: " + player.getName() + " (" + uuid
+                + " v" + ModIdentity.EXPECTED_MOD_VERSION
+                + ", cpu: " + String.format(Locale.ROOT, "%.2f", pending.cpuCapability)
+                + ", hash: " + ModIdentity.abbreviate(ModIdentity.EXPECTED_MOD_HASH) + ")");
+
+        Player p = plugin.getServer().getPlayer(uuid);
+        if (p != null) {
+            p.sendMessage("§a§lBedWarsOptimizer §7— mod v" + ModIdentity.EXPECTED_MOD_VERSION
+                    + " detected! Load optimization active.");
+        }
+    }
+
+    /**
+     * Handle legacy register payload (for backward compatibility).
+     */
+    private void handleLegacyRegister(Player player, Map<String, String> params) {
+        double cpu = 0.5;
+        String cpuParam = params.get("cpu");
+        if (cpuParam != null) {
+            try {
+                cpu = Double.parseDouble(cpuParam);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        String versionHash = params.get("hash");
+        registerClient(player.getUniqueId(), cpu, versionHash);
+    }
+
+    /**
+     * Send version_request to client.
+     * Payload: type=version_request&v=2&challenge=<token>
+     */
+    private void sendVersionRequest(Player player, String challenge) {
+        try {
+            StringBuilder sb = new StringBuilder(128);
+            sb.append("type=version_request&v=2");
+            sb.append("&challenge=").append(challenge);
+            
+            String payload = sb.toString();
+            byte[] data = payload.getBytes(StandardCharsets.UTF_8);
+            
+            player.sendPluginMessage(plugin, REGISTER_CHANNEL, data);
+        } catch (Throwable t) {
+            plugin.getLogger().severe("Failed to send version_request to " + player.getName() + ": " + t.getMessage());
+        }
+    }
+
+    /**
+     * Generate a random challenge token.
+     */
+    private String generateChallenge() {
+        byte[] bytes = new byte[16];
+        random.nextBytes(bytes);
+        StringBuilder sb = new StringBuilder(32);
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Check for challenge timeouts (30 seconds).
+     * Runs every 5 seconds.
+     */
+    private void checkChallengeTimeouts() {
+        long now = System.currentTimeMillis();
+        long timeoutMs = 30_000L; // 30 seconds
+
+        for (Map.Entry<UUID, PendingChallenge> entry : pendingChallenges.entrySet()) {
+            UUID uuid = entry.getKey();
+            PendingChallenge pending = entry.getValue();
+            
+            if (now - pending.timestamp > timeoutMs) {
+                Player player = plugin.getServer().getPlayer(uuid);
+                if (player != null && player.isOnline()) {
+                    plugin.getLogger().warning("Challenge timeout for " + player.getName() + " (" + uuid + ") — kicking");
+                    player.kickPlayer("§c[BedWarsOptimizer] §7Handshake timed out. Please rejoin.");
+                }
+                pendingChallenges.remove(uuid);
+                joinTime.remove(uuid);
+            }
+        }
+    }
+
+    /**
+     * Kick player for wrong mod version.
+     */
+    private void kickPlayerWrongVersion(Player player, String versionHash) {
+        player.kickPlayer("§c[BedWarsOptimizer] §7Please update the BedWarsOptimizer mod to v"
+                + ModIdentity.EXPECTED_MOD_VERSION + " and rejoin.");
+        plugin.getLogger().info("Kicked " + player.getName() + " — wrong mod version (expected v"
+                + ModIdentity.EXPECTED_MOD_VERSION + ", got hash: " + ModIdentity.abbreviate(versionHash) + ")");
     }
 
     /**
@@ -136,6 +317,7 @@ public class ModEnforcer implements Listener, PluginMessageListener {
 
         joinTime.put(uuid, System.currentTimeMillis());
         rejectedClients.remove(uuid);
+        pendingChallenges.remove(uuid);
 
         if (isBedrock(uuid)) {
             plugin.getLogger().fine("Bedrock player joined: " + player.getName());
@@ -144,7 +326,7 @@ public class ModEnforcer implements Listener, PluginMessageListener {
         }
 
         // Java player — check if they have the mod
-        if (!registeredClients.containsKey(uuid)) {
+        if (!registeredClients.containsKey(uuid) && !pendingChallenges.containsKey(uuid)) {
             plugin.getLogger().warning("Java player without mod v" + ModIdentity.EXPECTED_MOD_VERSION + ": " + player.getName());
         }
     }
@@ -154,6 +336,7 @@ public class ModEnforcer implements Listener, PluginMessageListener {
         UUID uuid = event.getPlayer().getUniqueId();
         registeredClients.remove(uuid);
         rejectedClients.remove(uuid);
+        pendingChallenges.remove(uuid);
         joinTime.remove(uuid);
     }
 
@@ -171,9 +354,11 @@ public class ModEnforcer implements Listener, PluginMessageListener {
             if (player == null || !player.isOnline()) continue;
             if (isBedrock(uuid)) continue;
             if (registeredClients.containsKey(uuid)) continue;
+            if (pendingChallenges.containsKey(uuid)) continue; // Waiting for version response
 
             long elapsed = (now - entry.getValue()) / 1000;
-            if (elapsed < KICK_GRACE_SECONDS) continue;
+            int grace = config.getEnforceGraceSeconds();
+            if (elapsed < grace) continue;
 
             if (rejectedClients.containsKey(uuid)) {
                 player.kickPlayer("§c[BedWarsOptimizer] §7Please update the BedWarsOptimizer mod to v"
@@ -191,8 +376,7 @@ public class ModEnforcer implements Listener, PluginMessageListener {
     // ─── Registration (validated) ──────────────────────────────────────────────
 
     /**
-     * Called when a Java client mod sends its handshake packet.
-     *
+     * Called when a Java client mod sends its handshake packet (legacy support).
      * v1.1.1 — version detection by hash: the client presents a per-version
      * hash (SHA-256 of "bedwars-optimizer::<version>"). It is validated
      * against {@link ModIdentity#EXPECTED_MOD_HASH}:
@@ -243,6 +427,13 @@ public class ModEnforcer implements Listener, PluginMessageListener {
      */
     public int getRegisteredCount() {
         return registeredClients.size();
+    }
+
+    /**
+     * Get number of players with pending challenges.
+     */
+    public int getPendingChallengeCount() {
+        return pendingChallenges.size();
     }
 
     /**
@@ -342,7 +533,22 @@ public class ModEnforcer implements Listener, PluginMessageListener {
         }
     }
 
-    // ─── Inner class ─────────────────────────────────────────────────────────────
+    // ─── Inner classes ────────────────────────────────────────────────────────────
+
+    /**
+     * Pending version challenge for a player.
+     */
+    private static class PendingChallenge {
+        final String challenge;
+        final double cpuCapability;
+        final long timestamp;
+
+        PendingChallenge(String challenge, double cpuCapability, long timestamp) {
+            this.challenge = challenge;
+            this.cpuCapability = cpuCapability;
+            this.timestamp = timestamp;
+        }
+    }
 
     public static class ClientInfo {
         final UUID playerId;

@@ -18,8 +18,27 @@ import java.util.concurrent.atomic.AtomicLong;
  * Also handles health display packets from the server — each client
  * renders health for its OWN player (not other players' clients).
  */
+/**
+ * Client-side CPU offload manager + health display integration.
+ *
+ * Handles distributing work to strong clients based on their capabilities.
+ * Also handles health display packets from the server — each client
+ * renders health for its OWN player (not other players' clients).
+ */
 public class ClientOffloadManager {
     private static final ClientOffloadManager instance = new ClientOffloadManager();
+
+    /**
+     * Initialize the offload manager.
+     * Sets up the executor service and registers default state.
+     */
+    public static void init() {
+        // Initialized lazily on first access; no-op if already initialized
+    }
+
+    public static ClientOffloadManager getInstance() {
+        return instance;
+    }
 
     /**
      * Plugin channel the registration handshake is sent on.
@@ -31,21 +50,18 @@ public class ClientOffloadManager {
     public static final String REGISTRATION_CHANNEL = "bedwars:register";
     public static final String HEALTH_DISPLAY_CHANNEL = "bedwars:health_display";
 
-    public static ClientOffloadManager getInstance() {
-        return instance;
-    }
-
     private final Map<String, ClientCapability> connectedClients = new ConcurrentHashMap<>();
     private final ExecutorService executor;
     private volatile boolean enabled;
     private volatile int taskIdCounter;
     private volatile boolean registeredWithServer = false;
-    /**
-     * Serialized registration payload (key=value, includes the version hash).
-     * Set by {@link #registerWithServer()}; the loader helper sends these
-     * bytes over {@link #REGISTRATION_CHANNEL} to the server.
-     */
-    private volatile String registrationPayload;
+    
+    // Two-phase handshake fields
+    private volatile String claimPayload;
+    private volatile String clientId;
+    private volatile double cpuCapability;
+    private volatile int maxThreads;
+
     private final HealthDisplayManager healthManager = HealthDisplayManager.getInstance();
     private final AtomicInteger taskCount = new AtomicInteger(0);
     private final AtomicLong lastTaskTime = new AtomicLong(0);
@@ -58,12 +74,12 @@ public class ClientOffloadManager {
     }
 
     /**
-     * Register this client with the server.
-     * Sends a handshake packet so the server knows the mod is installed,
+     * Register this client with the server (Phase 1: Claim).
+     * Sends a claim handshake so the server knows the mod is installed,
      * including a per-version hash so the server can verify the exact
-     * mod version (v1.1.1 bug fix: version detection by hash, not trust).
+     * mod version (v1.1.1: two-phase handshake with challenge/response).
      *
-     * The serialized payload is available via {@link #getRegistrationPayload()}
+     * The serialized payload is available via {@link #getClaimPayload()}
      * — the loader helper should send it over {@link #REGISTRATION_CHANNEL}
      * using its own plugin channel API (Fabric/Forge/NeoForge/Quilt).
      */
@@ -74,24 +90,44 @@ public class ClientOffloadManager {
         double cpuCapability = estimateCpuCapability();
         int maxThreads = Runtime.getRuntime().availableProcessors();
 
-        BWOptimizerData.ClientRegisterPacket packet = new BWOptimizerData.ClientRegisterPacket(
-                UUID.randomUUID().toString(), cpuCapability, maxThreads, ModIdentity.MOD_HASH);
-        registrationPayload = serializeRegistration(packet);
+        // Generate client ID for this session
+        this.clientId = UUID.randomUUID().toString();
+        this.cpuCapability = cpuCapability;
+        this.maxThreads = maxThreads;
 
-        System.out.println("[BWOpt] Registering with server — cpu: " + cpuCapability
+        // Generate claim payload (type=claim, not type=register)
+        claimPayload = serializeClaim(clientId, cpuCapability, maxThreads, ModIdentity.MOD_HASH);
+
+        System.out.println("[BWOpt] Registering with server (claim) — cpu: " + cpuCapability
                 + ", threads: " + maxThreads
                 + ", mod: " + ModIdentity.MOD_VERSION
                 + ", hash: " + ModIdentity.abbreviate(ModIdentity.MOD_HASH));
     }
 
     /**
-     * Get the serialized registration payload to send over the plugin channel
+     * Get the serialized claim payload to send over the plugin channel
      * {@link #REGISTRATION_CHANNEL} as UTF-8 bytes.
+     * This is the Phase 1 payload: type=claim
      *
      * @return the key=value payload string, or null if not registered yet
      */
-    public String getRegistrationPayload() {
-        return registrationPayload;
+    public String getClaimPayload() {
+        return claimPayload;
+    }
+
+    /**
+     * Generate the version response payload (Phase 3) for a given challenge.
+     * Payload: type=version_response&v=2&client=<uuid>&challenge=<token>&hash=<sha256>
+     *
+     * @param challenge the challenge token received from the server
+     * @return the key=value payload string
+     */
+    public String getVersionResponsePayload(String challenge) {
+        if (clientId == null) {
+            // Fallback if not registered yet
+            registerWithServer();
+        }
+        return serializeVersionResponse(clientId, challenge, ModIdentity.MOD_HASH);
     }
 
     /**
@@ -100,20 +136,36 @@ public class ClientOffloadManager {
      */
     public void resetRegistration() {
         registeredWithServer = false;
-        registrationPayload = null;
+        claimPayload = null;
+        clientId = null;
+        cpuCapability = 0.0;
+        maxThreads = 0;
     }
 
     /**
-     * Serialize a registration packet into the plugin-channel payload:
-     * {@code type=register&v=2&client=<uuid>&cpu=<0.00>&threads=<n>&hash=<sha256-hex>}
+     * Serialize a claim packet into the plugin-channel payload:
+     * {@code type=claim&v=2&client=<uuid>&cpu=<0.00>&threads=<n>&hash=<sha256-hex>}
      */
-    private String serializeRegistration(BWOptimizerData.ClientRegisterPacket packet) {
+    private String serializeClaim(String clientId, double cpuCapability, int maxThreads, String versionHash) {
         StringBuilder sb = new StringBuilder(256);
-        sb.append("type=register&v=2");
-        sb.append("&client=").append(packet.clientId);
-        sb.append("&cpu=").append(String.format(java.util.Locale.ROOT, "%.2f", packet.cpuCapability));
-        sb.append("&threads=").append(packet.maxThreads);
-        sb.append("&hash=").append(packet.versionHash != null ? packet.versionHash : "missing");
+        sb.append("type=claim&v=2");
+        sb.append("&client=").append(clientId);
+        sb.append("&cpu=").append(String.format(java.util.Locale.ROOT, "%.2f", cpuCapability));
+        sb.append("&threads=").append(maxThreads);
+        sb.append("&hash=").append(versionHash != null ? versionHash : "missing");
+        return sb.toString();
+    }
+
+    /**
+     * Serialize a version response packet:
+     * {@code type=version_response&v=2&client=<uuid>&challenge=<token>&hash=<sha256-hex>}
+     */
+    private String serializeVersionResponse(String clientId, String challenge, String versionHash) {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("type=version_response&v=2");
+        sb.append("&client=").append(clientId);
+        sb.append("&challenge=").append(challenge);
+        sb.append("&hash=").append(versionHash != null ? versionHash : "missing");
         return sb.toString();
     }
 

@@ -58,3 +58,9 @@ tnt-void:
   restrict: true
   void-threshold-y: 16
   blast-radius: 5.0
+
+# --- Enforce / Kick Grace ---
+# Grace period (seconds) before kicking Java players without the mod.
+# Default 15s (was 5s in v1.1.0) to account for world load time.
+enforce:
+  grace-seconds: 15

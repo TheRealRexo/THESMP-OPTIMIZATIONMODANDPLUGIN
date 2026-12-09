@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "bedwars-optimizer",
+  "version": "1.1.1",
+  "name": "BedWarsOptimizer Client Mod",
+  "description": "Improves server-client performance when joining the BedWars server. Optimizes client-side processing to reduce lag spikes and smooth gameplay during peak server load.",
+  "authors": ["TheRealRexo"],
+  "contact": {
+    "homepage": "https://github.com/TheRealRexo/THESMP-OPTIMIZATIONMODANDPLUGIN",
+    "issues": "https://github.com/TheRealRexo/THESMP-OPTIMIZATIONMODANDPLUGIN/issues"
+  },
+  "license": "MIT",
+  "icon": "assets/bedwars-optimizer/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "fabricclient": ["com.rexo.bedwars.clienthelper.fabric.FabricClientHelper"]
+  },
+  "mixins": [],
+  "depends": {
+    "fabricloader": ">=0.14.0",
+    "minecraft": ">=1.20.5",
+    "java": ">=17"
+  }
+}

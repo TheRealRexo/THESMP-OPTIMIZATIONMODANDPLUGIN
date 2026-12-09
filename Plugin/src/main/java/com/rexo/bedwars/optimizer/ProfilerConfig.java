@@ -51,6 +51,9 @@ public class ProfilerConfig {
     private final boolean floodgateOffloadEnabled;
     private final double floodgateLoadThreshold;
 
+    // ── Enforcement ──────────────────────────────────────────────────────────────
+    private final int enforceGraceSeconds;
+
     // ── Auto-throttle ────────────────────────────────────────────────────────────
     private final boolean autoThrottle;
     private final double tpsThreshold;
@@ -100,6 +103,9 @@ public class ProfilerConfig {
         this.floodgateOffloadEnabled = config.getBoolean("floodgate-offload.enabled", true);
         this.floodgateLoadThreshold = config.getDouble("floodgate-offload.load-threshold", 0.7);
 
+        // Enforcement
+        this.enforceGraceSeconds = config.getInt("enforce.grace-seconds", 15);
+
         // Auto-throttle
         this.autoThrottle = config.getBoolean("auto-throttle.enabled", true);
         this.tpsThreshold = config.getDouble("auto-throttle.tps-threshold", 18.0);
@@ -142,6 +148,9 @@ public class ProfilerConfig {
     // ── Floodgate offload getters ────────────────────────────────────────────────
     public boolean isFloodgateOffloadEnabled() { return floodgateOffloadEnabled; }
     public double getFloodgateLoadThreshold() { return floodgateLoadThreshold; }
+
+    // ── Enforcement getters ──────────────────────────────────────────────────────
+    public int getEnforceGraceSeconds() { return enforceGraceSeconds; }
 
     // ── Auto-throttle getters ────────────────────────────────────────────────────
     public boolean isAutoThrottle() { return autoThrottle; }
