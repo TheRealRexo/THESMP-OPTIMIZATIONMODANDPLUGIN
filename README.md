@@ -1,7 +1,5 @@
 # THE SMP BedWars Optimization Mod
 
-<div align="center">
-
 A high-performance client-side optimization mod + server plugin duo designed specifically for **THE SMP's BedWars server**. This mod dramatically improves FPS, reduces lag spikes, and offloads heavy computational work from the server to capable clients — all while adding a **Hypixel-style health display** (number + hearts over players).
 
 [![GitHub](https://img.shields.io/badge/GitHub-Repo-blue?logo=github)](https://github.com/TheRealRexo/THESMP-OPTIMIZATIONMODANDPLUGIN)
